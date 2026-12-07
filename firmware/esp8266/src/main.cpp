@@ -4,7 +4,8 @@
 //   name      <name>.local (mDNS)
 //   beacon    its status as JSON, broadcast in UDP on port 8731 every 5 s (what `xb xerbot` listens to)
 //   HTTP      /  (status JSON: identity, CubionLink, neighbours)   /healthz
-//   UART      115200 baud: status JSON every 10 s, "?" asks for it
+//   UART      115200 baud: status JSON every 10 s; commands, one per line: "?" (status), "wifi <ssid><TAB><password>" (stored in
+//             EEPROM, then reboot; `xb xerbot wifi` sends this computer's Wi-Fi), "wifi-oublier"
 //   nearby    CubionLink v0.2 over ESP-NOW (https://github.com/J0bot/cubion, software/protocol/CubionLink-v0.md):
 //               HELLO [MAGIC 0x3141592653589793 : 8][PI_DEPTH : 1][CFC_VERSION : 1][PROTOCOL_VERSION : 1][UID : 16][RESOURCES : 8][CRC : 2]
 //               other packets [MAGIC : 8][TYPE : 1][TTL : 1][SRC_UID : 16][DST_UID : 16][...]
@@ -54,6 +55,10 @@ int anneeVue = 0;                     // l'année vue à l'heure pendant CE dém
 const uint8_t T_PI = 0x04;
 U8G2_SH1106_128X64_NONAME_F_HW_I2C *oled = nullptr;
 struct Memo { uint32_t magic; uint16_t depth; uint16_t annee; };
+// le Wi-Fi reçu par le port série (xb xerbot wifi) : en EEPROM, à l'octet 16 ; il passe avant celui de la compilation
+struct WifiMemo { uint32_t magic; char ssid[33]; char mdp[65]; };
+WifiMemo wifiMemo;
+String ligne;
 uint8_t piByte() { return piDepth > 255 ? 255 : (uint8_t)piDepth; }
 #define PI_DEPTH piByte()
 const uint8_t CFC_VERSION = 0, PROTOCOL_VERSION = 0, T_HEARTBEAT = 0x02, T_GOODBYE = 0x03, LONG_HELLO = 37;
@@ -171,10 +176,13 @@ String etat() {
 void setup() {
   Serial.begin(115200);
   delay(200);
+  EEPROM.begin(160);
+  EEPROM.get(16, wifiMemo);
+  bool wifiRecu = wifiMemo.magic == 0x57494649 && wifiMemo.ssid[0];
   WiFi.mode(WIFI_AP_STA);
   WiFi.hostname(nom);
-  if (strlen(XION_WIFI)) {
-    WiFi.begin(XION_WIFI, XION_MDP);
+  if (wifiRecu || strlen(XION_WIFI)) {
+    if (wifiRecu) WiFi.begin(wifiMemo.ssid, wifiMemo.mdp); else WiFi.begin(XION_WIFI, XION_MDP);
     for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
   }
   if (WiFi.status() != WL_CONNECTED) {
@@ -190,7 +198,6 @@ void setup() {
   web.on("/healthz", []() { web.send(200, "application/json", "{\"status\":\"ok\",\"nom\":\"" + nom + "\"}"); });
   web.begin();
   udp.begin(PORT_BONJOUR);
-  EEPROM.begin(64);
   Memo mm; EEPROM.get(0, mm);
   if (mm.magic == 0x3141) piDepth = mm.depth; else { mm = {0x3141, piDepth, (uint16_t)ANNEE_FW}; EEPROM.put(0, mm); EEPROM.commit(); }
   configTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
@@ -261,5 +268,34 @@ void loop() {
       oled->sendBuffer();
     }
   }
-  while (Serial.available()) { if (Serial.read() == '?') Serial.println(etat()); }
+  // le port série : des commandes, une par ligne (xb les envoie) : « ? » l'état ; « wifi <ssid><TAB><mot de passe> » ; « wifi-oublier »
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '?' && ligne.length() == 0) { Serial.println(etat()); continue; }
+    if (c == '\r') continue;
+    if (c != '\n') { if (ligne.length() < 128) ligne += c; continue; }
+    if (ligne.startsWith("wifi ")) {
+      int tab = ligne.indexOf('\t');
+      String ss = tab > 5 ? ligne.substring(5, tab) : ligne.substring(5);
+      String mp = tab > 5 ? ligne.substring(tab + 1) : "";
+      memset(&wifiMemo, 0, sizeof wifiMemo);
+      wifiMemo.magic = 0x57494649;
+      ss.toCharArray(wifiMemo.ssid, sizeof wifiMemo.ssid);
+      mp.toCharArray(wifiMemo.mdp, sizeof wifiMemo.mdp);
+      EEPROM.put(16, wifiMemo); EEPROM.commit();
+      Serial.println("{\"ok\":\"wifi\",\"ssid\":\"" + ss + "\"}");   // jamais le mot de passe
+      delay(200);
+      ESP.restart();
+    } else if (ligne == "wifi-oublier") {
+      memset(&wifiMemo, 0, sizeof wifiMemo); EEPROM.put(16, wifiMemo); EEPROM.commit();
+      Serial.println("{\"ok\":\"wifi-oublier\"}");
+      delay(200);
+      ESP.restart();
+    } else if (ligne == "?" || ligne == "etat") {
+      Serial.println(etat());
+    } else if (ligne.length()) {
+      Serial.println("{\"inconnu\":\"" + ligne + "\"}");
+    }
+    ligne = "";
+  }
 }

@@ -27,6 +27,19 @@ MIT License. Open standard, open implementation.
 | **history** | everything the xion does, kept encrypted for its owner only | implemented (OpenPGP) |
 | **plugins** | a xion is plugins: plug + ion; each link, driver or service is one | in progress |
 
+## The goal: the whole xion in Rust
+
+The xion is meant to be written entirely in Rust, from the microcontroller to the PC: one core (`clp`, the CubionLink protocol, and
+`coeur`, a minimal node, both `no_std`) with an adapter per device. Today:
+
+| part | language | next |
+|---|---|---|
+| `xb xion`, `xb xerbot`, tmux, the history, π | Rust (in `xb`) | done |
+| ESP8266 reference firmware | C++ (Arduino) | stays: the ESP8266 has no maintained Rust toolchain |
+| ESP32 (C3, S3, C6) | | Rust with `esp-hal` (proposed, next) |
+| RP2040, SAMD21, STM32 | | Rust with their HAL crates (proposed) |
+| `clp` and `coeur` crates | | Rust, `no_std`, shared by every target (proposed) |
+
 ## Repository
 
 - [`spec/XION-v0.md`](spec/XION-v0.md): the xion specification (the beacon, the status document, π, the history, the consoles, the levels).

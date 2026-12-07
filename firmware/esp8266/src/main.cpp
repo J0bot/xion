@@ -4,8 +4,9 @@
 //   name      <name>.local (mDNS)
 //   beacon    its status as JSON, broadcast in UDP on port 8731 every 5 s (what `xb xerbot` listens to)
 //   HTTP      /  (status JSON: identity, CubionLink, neighbours)   /healthz
-//   UART      115200 baud: status JSON every 10 s; commands, one per line: "?" (status), "wifi <ssid><TAB><password>" (stored in
-//             EEPROM, then reboot; `xb xerbot wifi` sends this computer's Wi-Fi), "wifi-oublier"
+//   UART      115200 baud: status JSON every 10 s; commands, one per line: "?" (status), "ping", "wifi <ssid><TAB><password>" (stored
+//             in EEPROM, then reboot; `xb xerbot wifi` sends this computer's Wi-Fi), "wifi-oublier"
+//   commands  the same commands over HTTP: /cmd?l=<command> (Wi-Fi changes are refused there: serial only, the board in hand)
 //   nearby    CubionLink v0.2 over ESP-NOW (https://github.com/J0bot/cubion, software/protocol/CubionLink-v0.md):
 //               HELLO [MAGIC 0x3141592653589793 : 8][PI_DEPTH : 1][CFC_VERSION : 1][PROTOCOL_VERSION : 1][UID : 16][RESOURCES : 8][CRC : 2]
 //               other packets [MAGIC : 8][TYPE : 1][TTL : 1][SRC_UID : 16][DST_UID : 16][...]
@@ -173,6 +174,35 @@ String etat() {
   return s + "]}";
 }
 
+// Une commande (une ligne), d'où qu'elle vienne : le port série (serie = vrai) ou HTTP (/cmd?l=…). Le Wi-Fi ne se change que par le port
+// série : il faut tenir la carte en main ; par le réseau, n'importe qui sur le même Wi-Fi pourrait la débrancher de son réseau.
+String commande(const String &ligne, bool serie) {
+  if (ligne == "?" || ligne == "etat") return etat();
+  if (ligne == "ping") return "{\"pong\":" + String(millis()) + "}";
+  if (ligne.startsWith("wifi ") || ligne == "wifi-oublier") {
+    if (!serie) return "{\"refuse\":\"le Wi-Fi se change par le port série\"}";
+    if (ligne == "wifi-oublier") {
+      memset(&wifiMemo, 0, sizeof wifiMemo); EEPROM.put(16, wifiMemo); EEPROM.commit();
+      Serial.println("{\"ok\":\"wifi-oublier\"}");
+      delay(200);
+      ESP.restart();
+    }
+    int tab = ligne.indexOf('\t');
+    String ss = tab > 5 ? ligne.substring(5, tab) : ligne.substring(5);
+    String mp = tab > 5 ? ligne.substring(tab + 1) : "";
+    memset(&wifiMemo, 0, sizeof wifiMemo);
+    wifiMemo.magic = 0x57494649;
+    ss.toCharArray(wifiMemo.ssid, sizeof wifiMemo.ssid);
+    mp.toCharArray(wifiMemo.mdp, sizeof wifiMemo.mdp);
+    EEPROM.put(16, wifiMemo); EEPROM.commit();
+    Serial.println("{\"ok\":\"wifi\",\"ssid\":\"" + ss + "\"}");   // jamais le mot de passe
+    delay(200);
+    ESP.restart();
+  }
+  if (ligne.length() == 0) return "";
+  return "{\"inconnu\":\"" + ligne + "\"}";
+}
+
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -195,6 +225,7 @@ void setup() {
   MDNS.begin(nom.c_str());
   MDNS.addService("xion", "tcp", 80);
   web.on("/", []() { web.send(200, "application/json", etat()); });
+  web.on("/cmd", []() { web.send(200, "application/json", commande(web.arg("l"), false)); });
   web.on("/healthz", []() { web.send(200, "application/json", "{\"status\":\"ok\",\"nom\":\"" + nom + "\"}"); });
   web.begin();
   udp.begin(PORT_BONJOUR);
@@ -274,28 +305,7 @@ void loop() {
     if (c == '?' && ligne.length() == 0) { Serial.println(etat()); continue; }
     if (c == '\r') continue;
     if (c != '\n') { if (ligne.length() < 128) ligne += c; continue; }
-    if (ligne.startsWith("wifi ")) {
-      int tab = ligne.indexOf('\t');
-      String ss = tab > 5 ? ligne.substring(5, tab) : ligne.substring(5);
-      String mp = tab > 5 ? ligne.substring(tab + 1) : "";
-      memset(&wifiMemo, 0, sizeof wifiMemo);
-      wifiMemo.magic = 0x57494649;
-      ss.toCharArray(wifiMemo.ssid, sizeof wifiMemo.ssid);
-      mp.toCharArray(wifiMemo.mdp, sizeof wifiMemo.mdp);
-      EEPROM.put(16, wifiMemo); EEPROM.commit();
-      Serial.println("{\"ok\":\"wifi\",\"ssid\":\"" + ss + "\"}");   // jamais le mot de passe
-      delay(200);
-      ESP.restart();
-    } else if (ligne == "wifi-oublier") {
-      memset(&wifiMemo, 0, sizeof wifiMemo); EEPROM.put(16, wifiMemo); EEPROM.commit();
-      Serial.println("{\"ok\":\"wifi-oublier\"}");
-      delay(200);
-      ESP.restart();
-    } else if (ligne == "?" || ligne == "etat") {
-      Serial.println(etat());
-    } else if (ligne.length()) {
-      Serial.println("{\"inconnu\":\"" + ligne + "\"}");
-    }
+    Serial.println(commande(ligne, true));
     ligne = "";
   }
 }
